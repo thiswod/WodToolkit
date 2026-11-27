@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -42,6 +43,7 @@ namespace WodToolKit.Http
     public class CookieManager
     {
         private readonly Dictionary<string, string> _cookies = new Dictionary<string, string>();
+        private readonly object _cookieLock = new object();
 
         /// <summary>
         /// 设置单个 Cookie
@@ -54,10 +56,13 @@ namespace WodToolKit.Http
         {
             if (string.IsNullOrEmpty(name))
                 throw new ArgumentNullException(nameof(name));
-            if (value == "deleted")
-                _cookies.Remove(name);
-            else if(value != "")
-                _cookies[name] = value;
+            lock (_cookieLock)
+            {
+                if (value == "deleted")
+                    _cookies.Remove(name);
+                else if (value != "")
+                    _cookies[name] = value;
+            }
 
             return this;
         }
@@ -147,7 +152,13 @@ namespace WodToolKit.Http
             if (webViewCookieManager == null)
                 throw new ArgumentNullException(nameof(webViewCookieManager));
 
-            foreach (var kv in _cookies)
+            KeyValuePair<string, string>[] snapshot;
+            lock (_cookieLock)
+            {
+                snapshot = _cookies.ToArray();
+            }
+
+            foreach (var kv in snapshot)
             {
                 // 使用 CreateCookie 创建 Cookie 实例，然后 AddOrUpdateCookie 添加到管理器
                 // 使用反射调用 CreateCookie 方法
@@ -175,8 +186,11 @@ namespace WodToolKit.Http
             if (string.IsNullOrEmpty(name))
                 throw new ArgumentNullException(nameof(name));
 
-            _cookies.TryGetValue(name, out string value);
-            return value;
+            lock (_cookieLock)
+            {
+                _cookies.TryGetValue(name, out string value);
+                return value;
+            }
         }
 
         /// <summary>
@@ -190,7 +204,10 @@ namespace WodToolKit.Http
             if (string.IsNullOrEmpty(name))
                 throw new ArgumentNullException(nameof(name));
 
-            return _cookies.ContainsKey(name);
+            lock (_cookieLock)
+            {
+                return _cookies.ContainsKey(name);
+            }
         }
 
         /// <summary>
@@ -199,7 +216,10 @@ namespace WodToolKit.Http
         /// <returns>包含所有 Cookie 键值对的字典副本</returns>
         public Dictionary<string, string> GetAllCookies()
         {
-            return new Dictionary<string, string>(_cookies);
+            lock (_cookieLock)
+            {
+                return new Dictionary<string, string>(_cookies);
+            }
         }
 
         /// <summary>
@@ -208,7 +228,12 @@ namespace WodToolKit.Http
         /// <returns>格式化的 Cookie 字符串，格式为 key1=value1; key2=value2</returns>
         public string GetCookieString()
         {
-            return string.Join("; ", _cookies.Select(kv =>
+            KeyValuePair<string, string>[] snapshot;
+            lock (_cookieLock)
+            {
+                snapshot = _cookies.ToArray();
+            }
+            return string.Join("; ", snapshot.Select(kv =>
                 $"{WebUtility.UrlEncode(kv.Key)}={WebUtility.UrlEncode(kv.Value)}"));
         }
 
@@ -218,7 +243,12 @@ namespace WodToolKit.Http
         /// <returns>格式化的 Cookie 字符串，格式为 key1=value1; key2=value2</returns>
         public string GetRawCookieString()
         {
-            return string.Join("; ", _cookies.Select(kv => $"{kv.Key}={kv.Value}"));
+            KeyValuePair<string, string>[] snapshot;
+            lock (_cookieLock)
+            {
+                snapshot = _cookies.ToArray();
+            }
+            return string.Join("; ", snapshot.Select(kv => $"{kv.Key}={kv.Value}"));
         }
 
         /// <summary>
@@ -233,7 +263,12 @@ namespace WodToolKit.Http
                 throw new ArgumentNullException(nameof(name));
 
             if (!string.IsNullOrEmpty(name))
-                _cookies.Remove(name);
+            {
+                lock (_cookieLock)
+                {
+                    _cookies.Remove(name);
+                }
+            }
             return this;
         }
 
@@ -243,7 +278,10 @@ namespace WodToolKit.Http
         /// <returns>当前 CookieManager 实例（用于链式调用）</returns>
         public CookieManager ClearCookies()
         {
-            _cookies.Clear();
+            lock (_cookieLock)
+            {
+                _cookies.Clear();
+            }
             return this;
         }
     }
@@ -406,7 +444,7 @@ namespace WodToolKit.Http
         }
         public HttpRequestClass SetTimeout(int timeout = 30)
         {
-            _requestParams.Timeout = 30;
+            _requestParams.Timeout = timeout;
             return this;
         }
         /// <summary>
@@ -414,7 +452,8 @@ namespace WodToolKit.Http
         /// </summary>
         public HttpRequestClass BindCookie(ref CookieManager cookieManager)
         {
-            cookieManager = _requestParams.CookieManager;
+            if (cookieManager != null)
+                _requestParams.CookieManager = cookieManager;
             return this;
         }
 
@@ -550,21 +589,22 @@ namespace WodToolKit.Http
             }
 
 
-            return SendCore(data);
+            return SendCoreAsync(data, CancellationToken.None).GetAwaiter().GetResult();
         }
         /// <summary>
         /// 发送 HTTP 请求（支持 string 类型参数）
         /// </summary>
         public HttpRequestClass Send(string content)
         {
-            lock (_lock)
-            {
-                return SendCore(content);
-            }
+            // 同步入口：阻塞等待异步核心执行完成，避免持锁阻塞导致异步续体死锁
+            return SendCoreAsync(content, CancellationToken.None).GetAwaiter().GetResult();
         }
+        /// <summary>
+        /// 异步发送 HTTP 请求
+        /// </summary>
         public async Task<HttpRequestClass> SendAsync(object data = null, CancellationToken ct = default)
         {
-            return await Task.Run(() => Send(data), ct);
+            return await SendCoreAsync(data, ct).ConfigureAwait(false);
         }
         /// <summary>
         /// 发送字符串类型请求体（与Send方法兼容）
@@ -574,8 +614,8 @@ namespace WodToolKit.Http
             // 调用Send(string)方法实现
             return Send(content);
         }
-        // 核心发送方法
-        private HttpRequestClass SendCore(object data)
+        // 核心发送方法（异步）
+        private async Task<HttpRequestClass> SendCoreAsync(object data, CancellationToken ct)
         {
             try
             {
@@ -593,12 +633,15 @@ namespace WodToolKit.Http
                 // 设置请求内容（智能处理普通数据和文件上传）
                 SetRequestContent(request, data);
 
+                // 请求头必须在内容创建之后设置，Content-Type 等内容头才能落到 request.Content.Headers
+                SetRequestHeaders(request);
+
                 // 检查是否使用 SOCKS 代理
                 if (!string.IsNullOrEmpty(_requestParams.Proxy) && 
                     (_requestParams.ProxyType == ProxyType.Socks4 || _requestParams.ProxyType == ProxyType.Socks5))
                 {
                     // 使用 SOCKS 代理
-                    return ExecuteRequestWithSocks(request, data);
+                    return await ExecuteRequestWithSocksAsync(request, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -611,8 +654,14 @@ namespace WodToolKit.Http
                     ConfigureClient(client);  // 配置客户端参数（超时、UA等）
 
                     // 执行请求并处理响应
-                    return ExecuteRequest(client, request);
+                    return await ExecuteRequestAsync(client, request, ct).ConfigureAwait(false);
                 }
+            }
+            catch (Exception ex)
+            {
+                // 请求初始化阶段（URL 解析、Handler 配置等）出错时同样返回错误响应
+                CreateErrorResponse(ex);
+                return this;
             }
             finally
             {
@@ -634,14 +683,12 @@ namespace WodToolKit.Http
         /// <summary>
         /// 使用 SOCKS 代理执行请求
         /// </summary>
-        private HttpRequestClass ExecuteRequestWithSocks(HttpRequestMessage request, object data)
+        private async Task<HttpRequestClass> ExecuteRequestWithSocksAsync(HttpRequestMessage request, CancellationToken ct)
         {
             try
             {
-                // 解析代理地址
-                var proxyUri = new Uri(_requestParams.Proxy);
-                var proxyHost = proxyUri.Host;
-                var proxyPort = proxyUri.Port > 0 ? proxyUri.Port : (_requestParams.ProxyType == ProxyType.Socks5 ? 1080 : 1080);
+                // 解析代理地址（SetProxy 对 SOCKS 存的是 host:port，不能直接用 Uri 解析）
+                ParseSocksProxy(_requestParams.Proxy, out var proxyHost, out var proxyPort);
 
                 // 创建 SOCKS Handler
                 using var handler = new SocksHttpMessageHandler(
@@ -654,12 +701,35 @@ namespace WodToolKit.Http
                 ConfigureClient(client);
 
                 // 执行请求
-                return ExecuteRequest(client, request);
+                return await ExecuteRequestAsync(client, request, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 CreateErrorResponse(ex);
                 return this;
+            }
+        }
+
+        /// <summary>
+        /// 解析 SOCKS 代理地址，支持 host:port 和 socks5://host:port 两种写法
+        /// </summary>
+        private static void ParseSocksProxy(string proxy, out string host, out int port)
+        {
+            host = proxy;
+            port = 1080;
+
+            if (Uri.TryCreate(proxy, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host) && uri.Port > 0)
+            {
+                host = uri.Host;
+                port = uri.Port;
+                return;
+            }
+
+            var colonIndex = proxy.LastIndexOf(':');
+            if (colonIndex > 0 && int.TryParse(proxy.Substring(colonIndex + 1), out var parsedPort))
+            {
+                host = proxy.Substring(0, colonIndex);
+                port = parsedPort;
             }
         }
 
@@ -870,16 +940,13 @@ namespace WodToolKit.Http
                 Method = _requestParams.Method
             };
 
-            // 3. 【重点】SetRequestHeaders的位置 - 应该放在这里！
-            SetRequestHeaders(request); // 👈 正确位置！
-
             return request;
         }
         // 4. 独立的SetRequestHeaders方法实现
         private void SetRequestHeaders(HttpRequestMessage request)
         {
-            // 1. 处理Cookie头（如果Cookie管理器中有Cookie）
-            var cookieString = _requestParams.CookieManager.GetCookieString();
+            // 1. 处理Cookie头（Cookie 头必须使用原始值，不能做 URL 编码）
+            var cookieString = _requestParams.CookieManager.GetRawCookieString();
             if (!string.IsNullOrEmpty(cookieString))
             {
                 request.Headers.TryAddWithoutValidation("Cookie", cookieString);
@@ -890,8 +957,7 @@ namespace WodToolKit.Http
             {
                 try
                 {
-                    // 跳过头部值验证
-                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    ApplyRequestHeader(request, header.Key, header.Value);
                 }
                 catch (Exception ex)
                 {
@@ -908,9 +974,10 @@ namespace WodToolKit.Http
                     {
                         // 先移除同名的头（如果有）
                         request.Headers.Remove(header.Key);
+                        request.Content?.Headers.Remove(header.Key);
 
                         // 添加新的临时头
-                        request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                        ApplyRequestHeader(request, header.Key, header.Value);
                     }
                     catch (Exception ex)
                     {
@@ -919,14 +986,41 @@ namespace WodToolKit.Http
                 }
             }
 
-            // 4. 自动补全默认协议头（如果需要）
+            // 4. 自动补全默认协议头（如果需要，已存在则不重复添加）
             if (_requestParams.CompleteProtocolHeaders)
             {
-                request.Headers.TryAddWithoutValidation("Accept", "*/*");
-                request.Headers.TryAddWithoutValidation("Accept-Language", "zh-cn");
-                request.Headers.TryAddWithoutValidation("Referer", _requestParams.Url);
-                //request.Headers.TryAddWithoutValidation("Pragma", "no-cache");
-                request.Headers.TryAddWithoutValidation("Connection", "Keep-Alive");
+                AddHeaderIfMissing(request, "Accept", "*/*");
+                AddHeaderIfMissing(request, "Accept-Language", "zh-cn");
+                AddHeaderIfMissing(request, "Referer", _requestParams.Url);
+                //AddHeaderIfMissing(request, "Pragma", "no-cache");
+                AddHeaderIfMissing(request, "Connection", "Keep-Alive");
+            }
+        }
+
+        /// <summary>
+        /// 设置请求头；Content-Type 等内容头会自动写入 request.Content.Headers
+        /// </summary>
+        private static void ApplyRequestHeader(HttpRequestMessage request, string name, string value)
+        {
+            if (request.Headers.TryAddWithoutValidation(name, value))
+                return;
+
+            if (request.Content == null)
+                return;
+
+            // 内容头（如 Content-Type）不能加到 request.Headers，先移除默认值再写入 Content.Headers
+            request.Content.Headers.Remove(name);
+            request.Content.Headers.TryAddWithoutValidation(name, value);
+        }
+
+        /// <summary>
+        /// 仅在请求头不存在时添加，避免出现 Accept: application/json, */* 这类重复值
+        /// </summary>
+        private static void AddHeaderIfMissing(HttpRequestMessage request, string name, string value)
+        {
+            if (!request.Headers.Contains(name))
+            {
+                request.Headers.TryAddWithoutValidation(name, value);
             }
         }
         private Dictionary<string, string> GetRequestHeaders()
@@ -953,7 +1047,7 @@ namespace WodToolKit.Http
             }
 
             // 添加 Cookie
-            var cookieString = _requestParams.CookieManager.GetCookieString();
+            var cookieString = _requestParams.CookieManager.GetRawCookieString();
             if (!string.IsNullOrEmpty(cookieString))
             {
                 headers["Cookie"] = cookieString;
@@ -1107,7 +1201,7 @@ namespace WodToolKit.Http
             switch (data)
             {
                 case string str:
-                    request.Content = new StringContent(str, Encoding.UTF8);
+                    request.Content = new StringContent(str, Encoding.UTF8, LooksLikeJson(str) ? "application/json" : "text/plain");
                     break;
 
                 case Dictionary<string, string> formData:
@@ -1116,10 +1210,12 @@ namespace WodToolKit.Http
 
                 case byte[] bytes:
                     request.Content = new ByteArrayContent(bytes);
+                    request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                     break;
 
                 case Stream stream:
                     request.Content = new StreamContent(stream);
+                    request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                     break;
 
                 default:
@@ -1127,39 +1223,16 @@ namespace WodToolKit.Http
                     request.Content = new StringContent(json, Encoding.UTF8, "application/json");
                     break;
             }
-
-            // 智能补全Content-Type
-            SetDefaultContentType(request.Content);
         }
-        // 自动设置默认Content-Type
-        private void SetDefaultContentType(HttpContent content)
-        {
-            // 如果开发者已经设置类型，则不覆盖
-            if (content == null || content.Headers.ContentType != null) return;
 
-            // 使用传统的类型检查代替C# 9.0的类型模式匹配
-            if (content is StringContent)
-            {
-                var sc = (StringContent)content;
-                // 检查是否是文本内容
-                var value = sc.ReadAsStringAsync().Result;
-                if (value.StartsWith("{") || value.StartsWith("["))
-                {
-                    content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-                }
-                else
-                {
-                    content.Headers.ContentType = new MediaTypeHeaderValue("text/plain");
-                }
-            }
-            else if (content is FormUrlEncodedContent)
-            {
-                content.Headers.ContentType = new MediaTypeHeaderValue("application/x-www-form-urlencoded; Charset=UTF-8");
-            }
-            else if (content is ByteArrayContent || content is StreamContent)
-            {
-                content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            }
+        // 简单判断字符串是否为 JSON 对象/数组
+        private static bool LooksLikeJson(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return false;
+
+            var trimmed = text.TrimStart();
+            return trimmed.StartsWith("{") || trimmed.StartsWith("[");
         }
         // 解析字符串形式的表单数据
         private Dictionary<string, string> ParseFormData(string formData)
@@ -1183,21 +1256,16 @@ namespace WodToolKit.Http
 
             return result;
         }
-        private HttpRequestClass ExecuteRequest(HttpClient client, HttpRequestMessage request)
+        private async Task<HttpRequestClass> ExecuteRequestAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct)
         {
             try
             {
-                var response = client.SendAsync(request).Result;
-                ProcessResponse(response);
-            }
-            catch (AggregateException ae)
-            {
-                // 提取真实异常
-                var ex = ae.InnerException ?? ae;
-                CreateErrorResponse(ex);
+                using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
+                await ProcessResponseAsync(response).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
+                // 包含取消（OperationCanceledException）：与 Send 保持一致，统一转成错误响应，不向调用方抛异常
                 CreateErrorResponse(ex);
             }
             return this;
@@ -1217,10 +1285,10 @@ namespace WodToolKit.Http
                     hre.ToString() : string.Empty
             };
         }
-        private void ProcessResponse(HttpResponseMessage response)
+        private async Task ProcessResponseAsync(HttpResponseMessage response)
         {
             // 获取原始响应字节流
-            byte[] rawBytes = response.Content.ReadAsByteArrayAsync().Result;
+            byte[] rawBytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
 
             // 尝试自动解压 GZIP 内容
             string body = TryDecompressGzip(rawBytes, response.Content.Headers.ContentEncoding);
@@ -1244,21 +1312,30 @@ namespace WodToolKit.Http
 
             // 处理 Set-Cookie
             var cookieHeaders = new StringBuilder();
+            var setCookieValues = new List<string>();
             if (response.Headers.TryGetValues("Set-Cookie", out var setCookies))
             {
                 foreach (var cookie in setCookies)
                 {
+                    setCookieValues.Add(cookie);
                     cookieHeaders.AppendLine($"Set-Cookie: {cookie}");
 
-                    // 更新 Cookie 管理器
-                    var cookieParts = cookie.Split(';')[0].Split('=');
-                    if (cookieParts.Length >= 2)
+                    // 更新 Cookie 管理器（只按第一个 '=' 切分，避免值里含 '=' 时被截断）
+                    var pair = cookie.Split(';')[0];
+                    var separatorIndex = pair.IndexOf('=');
+                    if (separatorIndex > 0)
                     {
-                        var name = cookieParts[0].Trim();
-                        var value = cookieParts[1].Trim();
-                        _requestParams.CookieManager.SetCookie(name, value);
+                        var name = pair.Substring(0, separatorIndex).Trim();
+                        var value = pair.Substring(separatorIndex + 1).Trim();
+
+                        if (IsCookieDeletion(cookie))
+                            _requestParams.CookieManager.RemoveCookie(name);
+                        else
+                            _requestParams.CookieManager.SetCookie(name, value);
                     }
                 }
+
+                responseHeadersArray["Set-Cookie"] = string.Join("; ", setCookieValues);
             }
 
             // 填充响应数据
@@ -1274,6 +1351,29 @@ namespace WodToolKit.Http
                 Cookie = _requestParams.CookieManager.GetCookieString(),
                 rawResult = rawBytes
             };
+        }
+        /// <summary>
+        /// 判断 Set-Cookie 是否表示删除（Max-Age&lt;=0 或 Expires 已过期）
+        /// </summary>
+        private static bool IsCookieDeletion(string cookie)
+        {
+            var parts = cookie.Split(';');
+            for (int i = 1; i < parts.Length; i++)
+            {
+                var part = parts[i].Trim();
+                if (part.StartsWith("Max-Age=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(part.Substring(8).Trim(), out var maxAge) && maxAge <= 0)
+                        return true;
+                }
+                else if (part.StartsWith("Expires=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (DateTimeOffset.TryParse(part.Substring(8).Trim(), CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal, out var expires) && expires <= DateTimeOffset.UtcNow)
+                        return true;
+                }
+            }
+            return false;
         }
         // GZIP 解压方法
         private string TryDecompressGzip(byte[] compressedData, ICollection<string> contentEncoding)
@@ -1419,6 +1519,66 @@ namespace WodToolKit.Http
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            var response = await SendOnceAsync(request, cancellationToken).ConfigureAwait(false);
+
+            // 跟随重定向（仅当显式开启）
+            for (int redirects = 0; redirects < MaxRedirects && _allowAutoRedirect && IsRedirect(response.StatusCode); redirects++)
+            {
+                var location = response.Headers.Location;
+                if (location == null)
+                    break;
+
+                var target = location.IsAbsoluteUri ? location : new Uri(request.RequestUri, location);
+                var nextRequest = await CreateRedirectRequestAsync(request, target, response.StatusCode).ConfigureAwait(false);
+                response.Dispose();
+                request = nextRequest;
+                response = await SendOnceAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+
+            return response;
+        }
+
+        private const int MaxRedirects = 5;
+
+        private static bool IsRedirect(HttpStatusCode statusCode)
+        {
+            return statusCode == HttpStatusCode.MovedPermanently
+                || statusCode == HttpStatusCode.Found
+                || statusCode == HttpStatusCode.SeeOther
+                || statusCode == HttpStatusCode.TemporaryRedirect
+                || (int)statusCode == 308;
+        }
+
+        private static async Task<HttpRequestMessage> CreateRedirectRequestAsync(
+            HttpRequestMessage previous, Uri target, HttpStatusCode statusCode)
+        {
+            // 301/302/303 按惯例转为 GET，307/308 保留原方法和请求体
+            var switchToGet = statusCode == HttpStatusCode.MovedPermanently
+                || statusCode == HttpStatusCode.Found
+                || statusCode == HttpStatusCode.SeeOther;
+
+            var next = new HttpRequestMessage(switchToGet ? HttpMethod.Get : previous.Method, target);
+            foreach (var header in previous.Headers)
+            {
+                if (string.Equals(header.Key, "Host", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                next.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+
+            if (!switchToGet && previous.Content != null)
+            {
+                var bytes = await previous.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                var content = new ByteArrayContent(bytes);
+                foreach (var header in previous.Content.Headers)
+                    content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                next.Content = content;
+            }
+
+            return next;
+        }
+
+        private async Task<HttpResponseMessage> SendOnceAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
             var uri = request.RequestUri;
             var destinationHost = uri.Host;
             var destinationPort = uri.Port > 0 ? uri.Port : (uri.Scheme == "https" ? 443 : 80);
@@ -1428,10 +1588,10 @@ namespace WodToolKit.Http
             NetworkStream stream = null;
             try
             {
-                socket = SocksWebProxy.CreateSocksConnection(
+                socket = await SocksWebProxy.CreateSocksConnectionAsync(
                     _proxyHost, _proxyPort, _proxyType,
                     destinationHost, destinationPort,
-                    _proxyUsername, _proxyPassword);
+                    _proxyUsername, _proxyPassword, cancellationToken).ConfigureAwait(false);
 
                 stream = new NetworkStream(socket, true);
 
@@ -1451,7 +1611,10 @@ namespace WodToolKit.Http
                 // 构建 HTTP 请求
                 var requestBuilder = new StringBuilder();
                 requestBuilder.Append($"{request.Method} {uri.PathAndQuery} HTTP/1.1\r\n");
-                requestBuilder.Append($"Host: {destinationHost}\r\n");
+                requestBuilder.Append($"Host: {destinationHost}");
+                if (!uri.IsDefaultPort && uri.Port > 0)
+                    requestBuilder.Append($":{uri.Port}");
+                requestBuilder.Append("\r\n");
 
                 // 添加请求头
                 foreach (var header in request.Headers)
@@ -1489,72 +1652,76 @@ namespace WodToolKit.Http
                     await transportStream.WriteAsync(requestBytes, 0, requestBytes.Length, cancellationToken);
                 }
 
-                // 读取响应
-                var responseBytes = new List<byte>();
-                var buffer = new byte[8192];
-                int bytesRead;
-                while ((bytesRead = await transportStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                // 读取并解析响应（二进制安全：正文始终按字节处理）
+                var reader = new SocksResponseReader(transportStream);
+
+                int statusCode;
+                List<KeyValuePair<string, string>> responseHeaderPairs;
+                while (true)
                 {
-                    responseBytes.AddRange(buffer.Take(bytesRead));
-                    // 简单的检查：如果已经读取了完整的响应头，可以尝试解析
-                    if (responseBytes.Count > 4)
+                    var headerBlock = await reader.ReadHeaderBlockAsync(cancellationToken).ConfigureAwait(false);
+                    var lines = headerBlock.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length == 0)
+                        throw new HttpRequestException("无效的 HTTP 响应");
+
+                    var statusParts = lines[0].Split(' ');
+                    if (statusParts.Length < 2 || !int.TryParse(statusParts[1], out statusCode))
+                        throw new HttpRequestException($"无效的 HTTP 状态行: {lines[0]}");
+
+                    responseHeaderPairs = new List<KeyValuePair<string, string>>();
+                    for (int i = 1; i < lines.Length; i++)
                     {
-                        var responseText = Encoding.UTF8.GetString(responseBytes.ToArray());
-                        if (responseText.Contains("\r\n\r\n"))
+                        var colonIndex = lines[i].IndexOf(':');
+                        if (colonIndex > 0)
                         {
-                            // 检查 Content-Length 来确定是否读取完整
-                            var headerEnd = responseText.IndexOf("\r\n\r\n");
-                            var headers = responseText.Substring(0, headerEnd);
-                            var contentLengthMatch = System.Text.RegularExpressions.Regex.Match(headers, @"Content-Length:\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                            if (contentLengthMatch.Success)
-                            {
-                                var contentLength = int.Parse(contentLengthMatch.Groups[1].Value);
-                                var bodyStart = headerEnd + 4;
-                                if (responseBytes.Count >= bodyStart + contentLength)
-                                {
-                                    break; // 已读取完整响应
-                                }
-                            }
-                            else if (responseText.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase))
-                            {
-                                // 分块传输，需要特殊处理（简化实现，读取到连接关闭）
-                                // 这里简化处理，实际应该解析 chunked 编码
-                            }
+                            responseHeaderPairs.Add(new KeyValuePair<string, string>(
+                                lines[i].Substring(0, colonIndex).Trim(),
+                                lines[i].Substring(colonIndex + 1).Trim()));
                         }
                     }
+
+                    // 跳过 100 Continue 等中间响应
+                    if (statusCode >= 100 && statusCode < 200)
+                        continue;
+                    break;
                 }
 
-                // 解析响应
-                var responseText2 = Encoding.UTF8.GetString(responseBytes.ToArray());
-                var headerEnd2 = responseText2.IndexOf("\r\n\r\n");
-                if (headerEnd2 < 0)
+                byte[] bodyBytes;
+                var noBody = request.Method == HttpMethod.Head || statusCode == 204 || statusCode == 304;
+
+                if (noBody)
                 {
-                    throw new HttpRequestException("无效的 HTTP 响应");
+                    bodyBytes = Array.Empty<byte>();
+                }
+                else if (IsChunked(responseHeaderPairs))
+                {
+                    bodyBytes = await ReadChunkedBodyAsync(reader, cancellationToken).ConfigureAwait(false);
+                }
+                else if (TryGetContentLength(responseHeaderPairs, out var contentLength))
+                {
+                    bodyBytes = await reader.ReadExactAsync(contentLength, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    bodyBytes = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                var statusLine = responseText2.Substring(0, responseText2.IndexOf("\r\n"));
-                var statusParts = statusLine.Split(' ');
-                var statusCode = int.Parse(statusParts[1]);
-
-                var headersText = responseText2.Substring(0, headerEnd2);
-                var bodyText = responseText2.Substring(headerEnd2 + 4);
-
-                var response = new HttpResponseMessage((HttpStatusCode)statusCode);
-                response.Content = new StringContent(bodyText, Encoding.UTF8);
-
-                // 解析响应头
-                var headerLines = headersText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
-                for (int i = 1; i < headerLines.Length; i++)
+                var response = new HttpResponseMessage((HttpStatusCode)statusCode)
                 {
-                    var colonIndex = headerLines[i].IndexOf(':');
-                    if (colonIndex > 0)
+                    RequestMessage = request,
+                    Content = new ByteArrayContent(bodyBytes)
+                };
+
+                // 解析响应头（内容头交给 Content.Headers；Transfer-Encoding 已解码，不再透传）
+                foreach (var header in responseHeaderPairs)
+                {
+                    if (string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (!response.Headers.TryAddWithoutValidation(header.Key, header.Value))
                     {
-                        var headerName = headerLines[i].Substring(0, colonIndex).Trim();
-                        var headerValue = headerLines[i].Substring(colonIndex + 1).Trim();
-                        if (!response.Headers.TryAddWithoutValidation(headerName, headerValue))
-                        {
-                            response.Content.Headers.TryAddWithoutValidation(headerName, headerValue);
-                        }
+                        response.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
                     }
                 }
 
@@ -1564,6 +1731,155 @@ namespace WodToolKit.Http
             {
                 stream?.Dispose();
                 socket?.Close();
+            }
+        }
+
+        private static bool IsChunked(List<KeyValuePair<string, string>> headers)
+        {
+            foreach (var header in headers)
+            {
+                if (string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+                    && header.Value.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool TryGetContentLength(List<KeyValuePair<string, string>> headers, out int contentLength)
+        {
+            foreach (var header in headers)
+            {
+                if (string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(header.Value.Trim(), out contentLength))
+                    return true;
+            }
+
+            contentLength = 0;
+            return false;
+        }
+
+        private static async Task<byte[]> ReadChunkedBodyAsync(SocksResponseReader reader, CancellationToken cancellationToken)
+        {
+            using var result = new MemoryStream();
+            while (true)
+            {
+                var sizeLine = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                var semicolon = sizeLine.IndexOf(';');
+                if (semicolon >= 0)
+                    sizeLine = sizeLine.Substring(0, semicolon);
+
+                if (!int.TryParse(sizeLine.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkSize))
+                    throw new HttpRequestException($"无效的 chunk 长度: {sizeLine}");
+
+                if (chunkSize == 0)
+                {
+                    // 读掉 trailer，直到空行
+                    while (true)
+                    {
+                        var trailer = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                        if (trailer.Length == 0)
+                            break;
+                    }
+                    break;
+                }
+
+                var chunk = await reader.ReadExactAsync(chunkSize, cancellationToken).ConfigureAwait(false);
+                result.Write(chunk, 0, chunk.Length);
+                await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false); // chunk 末尾的 CRLF
+            }
+
+            return result.ToArray();
+        }
+
+        /// <summary>
+        /// 响应读取器：按需从流中精确读取，避免把正文当作响应头读掉
+        /// </summary>
+        private sealed class SocksResponseReader
+        {
+            private readonly Stream _stream;
+
+            public SocksResponseReader(Stream stream)
+            {
+                _stream = stream;
+            }
+
+            public async Task<int> ReadAsync(byte[] destination, int offset, int count, CancellationToken cancellationToken)
+            {
+                return await _stream.ReadAsync(destination, offset, count, cancellationToken).ConfigureAwait(false);
+            }
+
+            public async Task<byte[]> ReadExactAsync(int count, CancellationToken cancellationToken)
+            {
+                var result = new byte[count];
+                var read = 0;
+                while (read < count)
+                {
+                    var n = await ReadAsync(result, read, count - read, cancellationToken).ConfigureAwait(false);
+                    if (n <= 0)
+                        throw new HttpRequestException("响应体提前结束");
+                    read += n;
+                }
+                return result;
+            }
+
+            public async Task<byte[]> ReadToEndAsync(CancellationToken cancellationToken)
+            {
+                using var result = new MemoryStream();
+                var temp = new byte[8192];
+                int n;
+                while ((n = await _stream.ReadAsync(temp, 0, temp.Length, cancellationToken).ConfigureAwait(false)) > 0)
+                    result.Write(temp, 0, n);
+
+                return result.ToArray();
+            }
+
+            public async Task<string> ReadLineAsync(CancellationToken cancellationToken)
+            {
+                using var line = new MemoryStream();
+                var one = new byte[1];
+                while (true)
+                {
+                    var n = await ReadAsync(one, 0, 1, cancellationToken).ConfigureAwait(false);
+                    if (n <= 0)
+                        throw new HttpRequestException("解析响应时连接关闭");
+
+                    if (one[0] == (byte)'\n')
+                    {
+                        var bytes = line.ToArray();
+                        var length = bytes.Length;
+                        if (length > 0 && bytes[length - 1] == (byte)'\r')
+                            length--;
+                        return Encoding.ASCII.GetString(bytes, 0, length);
+                    }
+                    line.WriteByte(one[0]);
+                }
+            }
+
+            public async Task<string> ReadHeaderBlockAsync(CancellationToken cancellationToken)
+            {
+                using var header = new MemoryStream();
+                var one = new byte[1];
+                while (true)
+                {
+                    var n = await ReadAsync(one, 0, 1, cancellationToken).ConfigureAwait(false);
+                    if (n <= 0)
+                        throw new HttpRequestException("连接在响应头完成前关闭");
+
+                    header.WriteByte(one[0]);
+                    if (one[0] == (byte)'\n')
+                    {
+                        var bytes = header.GetBuffer();
+                        var length = (int)header.Length;
+                        if (length >= 4
+                            && bytes[length - 1] == (byte)'\n'
+                            && bytes[length - 2] == (byte)'\r'
+                            && bytes[length - 3] == (byte)'\n'
+                            && bytes[length - 4] == (byte)'\r')
+                        {
+                            return Encoding.ASCII.GetString(bytes, 0, length);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1603,161 +1919,217 @@ namespace WodToolKit.Http
         }
 
         /// <summary>
-        /// 创建 SOCKS 代理连接
+        /// 创建 SOCKS 代理连接（异步建立 TCP 连接，握手阶段带超时）
         /// </summary>
-        public static Socket CreateSocksConnection(string proxyHost, int proxyPort, ProxyType proxyType, 
-            string destinationHost, int destinationPort, string username = null, string password = null)
+        public static async Task<Socket> CreateSocksConnectionAsync(string proxyHost, int proxyPort, ProxyType proxyType,
+            string destinationHost, int destinationPort, string username = null, string password = null,
+            CancellationToken cancellationToken = default)
         {
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            socket.Connect(proxyHost, proxyPort);
-
-            if (proxyType == ProxyType.Socks5)
+            try
             {
-                // SOCKS5 握手
-                var authRequired = !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password);
-                
-                // 发送认证方法
-                var authMethods = new List<byte>();
-                if (authRequired)
+                socket.SendTimeout = 10000;
+                socket.ReceiveTimeout = 10000;
+
+                // 连接代理服务器；取消令牌由 HttpClient.Timeout 触发
+                var connectTask = socket.ConnectAsync(proxyHost, proxyPort);
+                var completed = await Task.WhenAny(connectTask, Task.Delay(Timeout.Infinite, cancellationToken)).ConfigureAwait(false);
+                if (completed != connectTask)
                 {
-                    authMethods.Add(0x02); // 用户名/密码认证
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
-                authMethods.Add(0x00); // 无认证
-                
-                var authRequest = new byte[2 + authMethods.Count];
-                authRequest[0] = 0x05; // SOCKS 版本
-                authRequest[1] = (byte)authMethods.Count;
-                Array.Copy(authMethods.ToArray(), 0, authRequest, 2, authMethods.Count);
-                socket.Send(authRequest);
+                await connectTask.ConfigureAwait(false);
 
-                // 接收认证方法响应
-                var authResponse = new byte[2];
-                socket.Receive(authResponse);
-                if (authResponse[0] != 0x05)
+                if (proxyType == ProxyType.Socks5)
                 {
-                    socket.Close();
-                    throw new Exception("SOCKS5 握手失败：版本不匹配");
-                }
+                    // SOCKS5 握手
+                    var authRequired = !string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password);
 
-                // 如果需要认证
-                if (authResponse[1] == 0x02 && authRequired)
-                {
-                    // 发送用户名/密码
-                    var usernameBytes = Encoding.UTF8.GetBytes(username);
-                    var passwordBytes = Encoding.UTF8.GetBytes(password);
-                    var credRequest = new byte[3 + usernameBytes.Length + passwordBytes.Length];
-                    credRequest[0] = 0x01; // 认证版本
-                    credRequest[1] = (byte)usernameBytes.Length;
-                    Array.Copy(usernameBytes, 0, credRequest, 2, usernameBytes.Length);
-                    credRequest[2 + usernameBytes.Length] = (byte)passwordBytes.Length;
-                    Array.Copy(passwordBytes, 0, credRequest, 3 + usernameBytes.Length, passwordBytes.Length);
-                    socket.Send(credRequest);
-
-                    // 接收认证响应
-                    var credResponse = new byte[2];
-                    socket.Receive(credResponse);
-                    if (credResponse[1] != 0x00)
+                    // 发送认证方法
+                    var authMethods = new List<byte>();
+                    if (authRequired)
                     {
-                        socket.Close();
-                        throw new Exception("SOCKS5 认证失败");
+                        authMethods.Add(0x02); // 用户名/密码认证
+                    }
+                    authMethods.Add(0x00); // 无认证
+
+                    var authRequest = new byte[2 + authMethods.Count];
+                    authRequest[0] = 0x05; // SOCKS 版本
+                    authRequest[1] = (byte)authMethods.Count;
+                    Array.Copy(authMethods.ToArray(), 0, authRequest, 2, authMethods.Count);
+                    SendAll(socket, authRequest);
+
+                    // 接收认证方法响应
+                    var authResponse = new byte[2];
+                    ReceiveExact(socket, authResponse);
+                    if (authResponse[0] != 0x05)
+                    {
+                        throw new Exception("SOCKS5 握手失败：版本不匹配");
+                    }
+
+                    // 如果需要认证
+                    if (authResponse[1] == 0x02 && authRequired)
+                    {
+                        // 发送用户名/密码
+                        var usernameBytes = Encoding.UTF8.GetBytes(username);
+                        var passwordBytes = Encoding.UTF8.GetBytes(password);
+                        var credRequest = new byte[3 + usernameBytes.Length + passwordBytes.Length];
+                        credRequest[0] = 0x01; // 认证版本
+                        credRequest[1] = (byte)usernameBytes.Length;
+                        Array.Copy(usernameBytes, 0, credRequest, 2, usernameBytes.Length);
+                        credRequest[2 + usernameBytes.Length] = (byte)passwordBytes.Length;
+                        Array.Copy(passwordBytes, 0, credRequest, 3 + usernameBytes.Length, passwordBytes.Length);
+                        SendAll(socket, credRequest);
+
+                        // 接收认证响应
+                        var credResponse = new byte[2];
+                        ReceiveExact(socket, credResponse);
+                        if (credResponse[1] != 0x00)
+                        {
+                            throw new Exception("SOCKS5 认证失败");
+                        }
+                    }
+                    else if (authResponse[1] != 0x00)
+                    {
+                        throw new Exception($"SOCKS5 不支持的认证方法: {authResponse[1]}");
+                    }
+
+                    // 发送连接请求
+                    var connectRequest = new List<byte> { 0x05, 0x01, 0x00 }; // VER, CMD, RSV
+
+                    // 解析目标地址
+                    if (IPAddress.TryParse(destinationHost, out var ipAddress))
+                    {
+                        // IP 地址
+                        connectRequest.Add(0x01); // ATYP = IPv4
+                        connectRequest.AddRange(ipAddress.GetAddressBytes());
+                    }
+                    else
+                    {
+                        // 域名
+                        var hostBytes = Encoding.UTF8.GetBytes(destinationHost);
+                        connectRequest.Add(0x03); // ATYP = 域名
+                        connectRequest.Add((byte)hostBytes.Length);
+                        connectRequest.AddRange(hostBytes);
+                    }
+
+                    // 端口（大端序）
+                    connectRequest.Add((byte)(destinationPort >> 8));
+                    connectRequest.Add((byte)(destinationPort & 0xFF));
+
+                    SendAll(socket, connectRequest.ToArray());
+
+                    // 接收连接响应（长度取决于 ATYP）
+                    var connectHead = new byte[4];
+                    ReceiveExact(socket, connectHead);
+                    if (connectHead[0] != 0x05 || connectHead[1] != 0x00)
+                    {
+                        throw new Exception($"SOCKS5 连接失败: {connectHead[1]}");
+                    }
+
+                    int addrLength;
+                    if (connectHead[3] == 0x01)
+                    {
+                        addrLength = 4;
+                    }
+                    else if (connectHead[3] == 0x04)
+                    {
+                        addrLength = 16;
+                    }
+                    else
+                    {
+                        var lengthBuffer = new byte[1];
+                        ReceiveExact(socket, lengthBuffer);
+                        addrLength = lengthBuffer[0];
+                    }
+
+                    var connectTail = new byte[addrLength + 2];
+                    ReceiveExact(socket, connectTail);
+                }
+                else if (proxyType == ProxyType.Socks4)
+                {
+                    // SOCKS4 连接
+                    var connectRequest = new List<byte>();
+
+                    // 命令和端口
+                    connectRequest.Add(0x04); // SOCKS 版本
+                    connectRequest.Add(0x01); // CONNECT 命令
+                    connectRequest.Add((byte)(destinationPort >> 8)); // 端口高字节
+                    connectRequest.Add((byte)(destinationPort & 0xFF)); // 端口低字节
+
+                    // IP 地址或域名（SOCKS4a：域名要放在 USERID 结束符之后）
+                    var isIpAddress = IPAddress.TryParse(destinationHost, out var ipAddress);
+                    if (isIpAddress)
+                    {
+                        connectRequest.AddRange(ipAddress.GetAddressBytes());
+                    }
+                    else
+                    {
+                        // SOCKS4a 支持域名：IP 字段填 0.0.0.1
+                        connectRequest.Add(0x00);
+                        connectRequest.Add(0x00);
+                        connectRequest.Add(0x00);
+                        connectRequest.Add(0x01);
+                    }
+
+                    // 用户名（如果提供）
+                    if (!string.IsNullOrEmpty(username))
+                    {
+                        var usernameBytes = Encoding.UTF8.GetBytes(username);
+                        connectRequest.AddRange(usernameBytes);
+                    }
+                    connectRequest.Add(0x00); // USERID 结束符
+
+                    // 如果是域名，在 USERID 结束后追加域名和结束符
+                    if (!isIpAddress)
+                    {
+                        var hostBytes = Encoding.UTF8.GetBytes(destinationHost);
+                        connectRequest.AddRange(hostBytes);
+                        connectRequest.Add(0x00); // 域名结束符
+                    }
+
+                    SendAll(socket, connectRequest.ToArray());
+
+                    // 接收连接响应
+                    var connectResponse = new byte[8];
+                    ReceiveExact(socket, connectResponse);
+                    if (connectResponse[0] != 0x00 || connectResponse[1] != 0x5A)
+                    {
+                        throw new Exception($"SOCKS4 连接失败: {connectResponse[1]}");
                     }
                 }
-                else if (authResponse[1] != 0x00)
-                {
-                    socket.Close();
-                    throw new Exception($"SOCKS5 不支持的认证方法: {authResponse[1]}");
-                }
 
-                // 发送连接请求
-                var connectRequest = new List<byte> { 0x05, 0x01, 0x00 }; // VER, CMD, RSV
-                
-                // 解析目标地址
-                if (IPAddress.TryParse(destinationHost, out var ipAddress))
-                {
-                    // IP 地址
-                    connectRequest.Add(0x01); // ATYP = IPv4
-                    connectRequest.AddRange(ipAddress.GetAddressBytes());
-                }
-                else
-                {
-                    // 域名
-                    var hostBytes = Encoding.UTF8.GetBytes(destinationHost);
-                    connectRequest.Add(0x03); // ATYP = 域名
-                    connectRequest.Add((byte)hostBytes.Length);
-                    connectRequest.AddRange(hostBytes);
-                }
-                
-                // 端口（大端序）
-                connectRequest.Add((byte)(destinationPort >> 8));
-                connectRequest.Add((byte)(destinationPort & 0xFF));
-                
-                socket.Send(connectRequest.ToArray());
-
-                // 接收连接响应
-                var connectResponse = new byte[10];
-                var received = socket.Receive(connectResponse);
-                if (received < 4 || connectResponse[0] != 0x05 || connectResponse[1] != 0x00)
-                {
-                    socket.Close();
-                    throw new Exception($"SOCKS5 连接失败: {connectResponse[1]}");
-                }
+                return socket;
             }
-            else if (proxyType == ProxyType.Socks4)
+            catch
             {
-                // SOCKS4 连接
-                var connectRequest = new List<byte>();
-                
-                // 命令和端口
-                connectRequest.Add(0x04); // SOCKS 版本
-                connectRequest.Add(0x01); // CONNECT 命令
-                connectRequest.Add((byte)(destinationPort >> 8)); // 端口高字节
-                connectRequest.Add((byte)(destinationPort & 0xFF)); // 端口低字节
-                
-                // IP 地址或域名
-                if (IPAddress.TryParse(destinationHost, out var ipAddress))
-                {
-                    connectRequest.AddRange(ipAddress.GetAddressBytes());
-                }
-                else
-                {
-                    // SOCKS4a 支持域名
-                    connectRequest.Add(0x00);
-                    connectRequest.Add(0x00);
-                    connectRequest.Add(0x00);
-                    connectRequest.Add(0x01); // 非零表示域名
-                    var hostBytes = Encoding.UTF8.GetBytes(destinationHost);
-                    connectRequest.AddRange(hostBytes);
-                }
-                
-                // 用户名（如果提供）
-                if (!string.IsNullOrEmpty(username))
-                {
-                    var usernameBytes = Encoding.UTF8.GetBytes(username);
-                    connectRequest.AddRange(usernameBytes);
-                }
-                connectRequest.Add(0x00); // 结束符
-                
-                // 如果是域名，添加域名
-                if (!IPAddress.TryParse(destinationHost, out _))
-                {
-                    var hostBytes = Encoding.UTF8.GetBytes(destinationHost);
-                    connectRequest.AddRange(hostBytes);
-                    connectRequest.Add(0x00); // 结束符
-                }
-                
-                socket.Send(connectRequest.ToArray());
-
-                // 接收连接响应
-                var connectResponse = new byte[8];
-                var received = socket.Receive(connectResponse);
-                if (received < 2 || connectResponse[0] != 0x00 || connectResponse[1] != 0x5A)
-                {
-                    socket.Close();
-                    throw new Exception($"SOCKS4 连接失败: {connectResponse[1]}");
-                }
+                socket.Dispose();
+                throw;
             }
+        }
 
-            return socket;
+        private static void SendAll(Socket socket, byte[] data)
+        {
+            var offset = 0;
+            while (offset < data.Length)
+            {
+                var sent = socket.Send(data, offset, data.Length - offset, SocketFlags.None);
+                if (sent <= 0)
+                    throw new IOException("SOCKS 代理连接已关闭");
+                offset += sent;
+            }
+        }
+
+        private static void ReceiveExact(Socket socket, byte[] buffer)
+        {
+            var offset = 0;
+            while (offset < buffer.Length)
+            {
+                var received = socket.Receive(buffer, offset, buffer.Length - offset, SocketFlags.None);
+                if (received <= 0)
+                    throw new IOException("SOCKS 代理连接已关闭");
+                offset += received;
+            }
         }
     }
     #endregion
