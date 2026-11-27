@@ -24,7 +24,7 @@ dotnet add package WodToolKit
 ### 通过 PackageReference
 
 ```xml
-<PackageReference Include="WodToolKit" Version="1.0.2.7" />
+<PackageReference Include="WodToolKit" Version="2.0.0" />
 ```
 
 ## 第一个示例
