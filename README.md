@@ -6,8 +6,8 @@
 
 ## 功能特性
 
-- **HTTP请求处理**：简化HTTP客户端操作，支持各种HTTP方法和请求配置，支持HTTP/HTTPS和SOCKS4/SOCKS5代理
-- **Cookie管理**：完整的Cookie管理功能，支持添加、获取、删除和批量操作，支持导入/导出WebView2 Cookie
+- **HTTP请求处理**：简化HTTP客户端操作，支持各种HTTP方法和请求配置，支持HTTP/HTTPS和SOCKS4/SOCKS5代理，支持同步与真异步请求（可传入 CancellationToken）
+- **Cookie管理**：完整的Cookie管理功能，支持添加、获取、删除和批量操作，支持导入/导出WebView2 Cookie，线程安全，可在并发请求中共享
 - **JSON解析**：灵活的JSON序列化和反序列化，支持动态类型和自定义类型，支持JSON验证、数组解析、DateTime转换
 - **URL工具**：URL参数处理、排序和转换工具
 - **AES加密**：安全的AES加密和解密功能，支持多种加密模式和填充方式
@@ -142,14 +142,15 @@ jsonRequest.Open("https://api.example.com/users", HttpMethod.Post).Send(new
 });
 var userResponse = jsonRequest.GetResponse();
 
-// 5. 发送异步请求示例
+// 5. 发送异步请求示例（真异步，支持 CancellationToken）
 var asyncRequest = new HttpRequestClass();
 // 设置超时时间
 asyncRequest.SetTimeout(30); // 30秒
 // 设置UserAgent
 asyncRequest.SetUserAgent("Mozilla/5.0 WodToolKit");
-// 异步发送请求
-await asyncRequest.Open("https://api.example.com/data", HttpMethod.Get).SendAsync();
+// 异步发送请求；取消或超时会返回 StatusCode=0 的错误响应，不会抛出异常
+using var asyncCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await asyncRequest.Open("https://api.example.com/data", HttpMethod.Get).SendAsync(null, asyncCts.Token);
 var asyncResponse = asyncRequest.GetResponse();
 
 // 6. 使用Cookie管理器的请求

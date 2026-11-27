@@ -8,12 +8,12 @@ title: WodToolKit - 轻量级.NET工具库
 <div class="features">
   <div class="feature-card">
     <h3>🚀 HTTP请求处理</h3>
-    <p>简化HTTP客户端操作，支持各种HTTP方法和请求配置，支持HTTP/HTTPS和SOCKS4/SOCKS5代理</p>
+    <p>简化HTTP客户端操作，支持各种HTTP方法和请求配置，支持HTTP/HTTPS和SOCKS4/SOCKS5代理，支持同步/异步请求</p>
   </div>
   
   <div class="feature-card">
     <h3>🍪 Cookie管理</h3>
-    <p>完整的Cookie管理功能，支持添加、获取、删除和批量操作</p>
+    <p>完整的Cookie管理功能，支持添加、获取、删除和批量操作，线程安全</p>
   </div>
   
   <div class="feature-card">

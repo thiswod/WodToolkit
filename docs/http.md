@@ -106,10 +106,19 @@ request.Open("https://api.example.com/data", HttpMethod.Get).Send();
 
 ## 异步请求
 
+`SendAsync` 为真异步实现（不占用额外线程），并支持传入 `CancellationToken`：
+
 ```csharp
+// 普通异步请求
 var asyncRequest = new HttpRequestClass();
 await asyncRequest.Open("https://api.example.com/data", HttpMethod.Get).SendAsync();
 var response = asyncRequest.GetResponse();
+
+// 携带取消令牌：取消或超时会返回 StatusCode=0 的错误响应，不会抛出异常
+var cancellableRequest = new HttpRequestClass();
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await cancellableRequest.Open("https://api.example.com/data", HttpMethod.Get).SendAsync(null, cts.Token);
+var cancellableResponse = cancellableRequest.GetResponse();
 ```
 
 ## 文件上传

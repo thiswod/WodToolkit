@@ -5,7 +5,7 @@ title: Cookie管理
 
 # Cookie 管理
 
-WodToolKit 提供了完整的 Cookie 管理功能，支持添加、获取、删除和批量操作。
+WodToolKit 提供了完整的 Cookie 管理功能，支持添加、获取、删除和批量操作。`CookieManager` 线程安全，可在多线程或并发请求中共享使用。
 
 ## 基本用法
 

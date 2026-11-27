@@ -6,8 +6,8 @@ A lightweight .NET toolkit that provides encapsulation of various common functio
 
 ## Features
 
-- **HTTP Request Handling**: Simplified HTTP client operations, supporting various HTTP methods and request configurations, with support for HTTP/HTTPS and SOCKS4/SOCKS5 proxies
-- **Cookie Management**: Complete cookie management functionality, supporting addition, retrieval, deletion, and batch operations
+- **HTTP Request Handling**: Simplified HTTP client operations, supporting various HTTP methods and request configurations, with support for HTTP/HTTPS and SOCKS4/SOCKS5 proxies, synchronous and truly asynchronous requests (with CancellationToken support)
+- **Cookie Management**: Complete cookie management functionality, supporting addition, retrieval, deletion, and batch operations, thread-safe for concurrent use
 - **JSON Parsing**: Flexible JSON serialization and deserialization, supporting dynamic types and custom types, with JSON validation, array parsing, and DateTime conversion support
 - **URL Tools**: URL parameter processing, sorting, and conversion utilities
 - **AES Encryption**: Secure AES encryption and decryption functionality, supporting multiple encryption modes and padding methods
@@ -141,14 +141,15 @@ jsonRequest.Open("https://api.example.com/users", HttpMethod.Post).Send(new
 });
 var userResponse = jsonRequest.GetResponse();
 
-// 5. Asynchronous request example
+// 5. Asynchronous request example (truly async, supports CancellationToken)
 var asyncRequest = new HttpRequestClass();
 // Set timeout
 asyncRequest.SetTimeout(30); // 30 seconds
 // Set UserAgent
 asyncRequest.SetUserAgent("Mozilla/5.0 WodToolkit");
-// Send asynchronous request
-await asyncRequest.Open("https://api.example.com/data", HttpMethod.Get).SendAsync();
+// Send with cancellation; cancel/timeout yields an error response with StatusCode=0 instead of throwing
+using var asyncCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await asyncRequest.Open("https://api.example.com/data", HttpMethod.Get).SendAsync(null, asyncCts.Token);
 var asyncResponse = asyncRequest.GetResponse();
 
 // 6. Request with Cookie Manager
