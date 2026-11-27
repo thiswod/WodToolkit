@@ -15,7 +15,7 @@
 - **线程池管理**：简单高效的线程池实现，支持任务队列和任务等待
 - **JavaScript执行**：支持两种执行方式，JintRunner（纯.NET实现，无需Node.js）和NodeJsRunner（需要Node.js），支持代码字符串和文件执行、方法调用、变量管理、函数调用、控制台输出捕获等丰富功能
 - **身份证验证**：提供中国身份证号码验证、地址提取、性别识别等功能，支持18位身份证号码的完整校验
-- **OCR 识别**：集成 UmiOCR，支持图片与文档文字识别，提供图片 OCR（`OCR`）与文档 OCR（`Doc`），可配置识别语言、输出格式、角度检测、忽略区域等参数
+- **OCR 识别（可选集成）**：集成 UmiOCR（需自备并启动 Umi-OCR 服务），支持图片与文档文字识别，提供图片 OCR（`OCR`）与文档 OCR（`Doc`），可配置识别语言、输出格式、角度检测、忽略区域等参数，并提供同步与异步 API
 - **Base64 编码**：提供文件、字节数组、字符串等多种数据格式的 Base64 编码功能
 - **通用工具**：随机Hex生成、生肖查询、文件扩展名提取、随机字符串生成等工具方法
 - **临时请求头**：支持临时请求头设置（仅对单次请求有效）
@@ -542,8 +542,7 @@ else
 ### OCR 识别示例
 
 ```csharp
-using WodToolKit.src.UmiOCR.Ocr;
-using WodToolKit.src.UmiOCR.Doc;
+using WodToolKit.Ocr.UmiOcr;
 using System.Collections.Generic;
 
 // 1. 创建图片 OCR 实例（默认连接本地服务 http://127.0.0.1:1224）
@@ -577,6 +576,10 @@ Console.WriteLine(docResult.SavedFilePath);
 
 // 想要识别文本内容：
 Console.WriteLine(docResult.TextContent);
+
+// 7. 异步用法（推荐）：同步方法均提供 Async 版本
+// string imgResultAsync = await ocr.OcrAsync("image.jpg");
+// var docResultAsync = await doc.RecognizeAsync("document.pdf");
 ```
 
 ### Base64 编码示例
@@ -656,7 +659,7 @@ WodToolKit
 ├── Script/        # 脚本执行
 │   ├── JintRunner        # Jint JavaScript执行器（纯.NET）
 │   └── NodeJsRunner      # Node.js脚本执行器
-├── UmiOCR/        # OCR 识别
+├── UmiOCR/        # OCR 识别（可选集成，需外部 Umi-OCR 服务）
 │   ├── OCR               # 图片 OCR（/api/ocr）
 │   └── Doc               # 文档 OCR（/api/doc）
 └── Common/        # 通用工具

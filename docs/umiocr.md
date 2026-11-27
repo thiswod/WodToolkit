@@ -1,10 +1,10 @@
 # OCR 识别
 
-WodToolKit 集成了 UmiOCR，提供了便捷的图片和文档文字识别功能。UmiOCR 是一个开源的 OCR 识别服务，支持多种语言和输出格式。
+WodToolKit 以**可选集成**的方式提供 UmiOCR 客户端，用于图片和文档文字识别。UmiOCR 是一个开源的 OCR 识别服务，支持多种语言和输出格式；本模块只是它的 HTTP 客户端，使用前需自行安装并启动该服务。
 
 ## 功能概述
 
-`WodToolKit.src.UmiOCR` 命名空间下提供了两个核心类：
+`WodToolKit.Ocr.UmiOcr` 命名空间下提供了两个核心类：
 
 - `OCR`：图片文字识别（对应 UmiOCR `/api/ocr` 接口）
 - `Doc`：文档识别（如 PDF，对应 UmiOCR `/api/doc` 系列接口）
@@ -34,8 +34,7 @@ WodToolKit 集成了 UmiOCR，提供了便捷的图片和文档文字识别功�
 ### 创建实例
 
 ```csharp
-using WodToolKit.src.UmiOCR.Ocr;
-using WodToolKit.src.UmiOCR.Doc;
+using WodToolKit.Ocr.UmiOcr;
 
 // 图片 OCR（/api/ocr）
 var ocr = new OCR();                    // 默认 http://127.0.0.1:1224
@@ -51,6 +50,23 @@ var doc = new Doc();                    // 默认 http://127.0.0.1:1224
 // 最简单的使用方式
 string result = ocr.Ocr("image.jpg");
 Console.WriteLine(result);
+```
+
+### 异步识别（推荐）
+
+所有同步方法都提供对应的 `Async` 版本，并支持 `CancellationToken`：
+
+```csharp
+// 图片 OCR
+string result = await ocr.OcrAsync("image.jpg");
+
+// 文档 OCR（PDF 等）
+var docResult = await doc.RecognizeAsync("document.pdf");
+Console.WriteLine(docResult.SavedFilePath);
+
+// 自定义取消
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+string result2 = await ocr.OcrAsync("image.jpg", cancellationToken: cts.Token);
 ```
 
 ## 参数说明
@@ -168,14 +184,16 @@ catch (Exception ex)
 
 ## API 参考
 
-### UmiOCR 构造函数
+### 构造函数
 
 ```csharp
-public UmiOCR(string? Url = "http://127.0.0.1:1224")
+public UmiOcrBase(string? url = "http://127.0.0.1:1224")
 ```
 
+`OCR` 与 `Doc` 均继承自 `UmiOcrBase`，构造参数一致。
+
 **参数**：
-- `Url` (string?, 可选): UmiOCR 服务地址，默认为 `"http://127.0.0.1:1224"`
+- `url` (string?, 可选): UmiOCR 服务地址，默认为 `"http://127.0.0.1:1224"`
 
 ### Ocr 方法
 
@@ -204,12 +222,28 @@ public string Ocr(
 **异常**：
 - 如果 OCR 识别失败，会抛出 `Exception` 异常，异常消息包含失败原因
 
+### OcrAsync 方法
+
+```csharp
+public Task<string> OcrAsync(
+    string file,
+    string language = "简体中文",
+    string format = "text",
+    string parser = "none",
+    bool angle = false,
+    List<int[][]> ignoreArea = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+参数与 `Ocr` 相同，额外支持 `cancellationToken`；返回 `Task<string>`。
+
 ## 注意事项
 
 1. **服务要求**：使用前需要确保 UmiOCR 服务正在运行
 2. **图片格式**：支持常见的图片格式（jpg、png、bmp 等）
 3. **文件路径**：支持绝对路径和相对路径
-4. **性能考虑**：OCR 识别是网络请求，可能需要一定时间，建议在异步环境中使用
+4. **性能考虑**：OCR 识别是网络请求，可能需要一定时间，建议使用 `OcrAsync` / `RecognizeAsync` 等异步方法
 5. **错误处理**：建议使用 try-catch 捕获可能的异常
 
 ## 使用场景

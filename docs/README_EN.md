@@ -15,7 +15,7 @@ A lightweight .NET toolkit that provides encapsulation of various common functio
 - **Thread Pool Management**: Simple and efficient thread pool implementation supporting task queuing and waiting
 - **JavaScript Execution**: Supports two execution methods, JintRunner (pure .NET implementation, no Node.js required) and NodeJsRunner (requires Node.js), supporting code string and file execution, method calls with parameters, variable management, and console output capture
 - **ID Card Verification**: Chinese ID card number verification, address extraction, and gender identification (supports 18-digit ID cards)
-- **OCR Recognition**: Integrated UmiOCR, supporting image and document text recognition with configurable language, output format, angle detection, and ignore regions
+- **OCR Recognition (optional integration)**: UmiOCR client (requires a running Umi-OCR service), supporting image and document text recognition with configurable language, output format, angle detection, and ignore regions, plus synchronous and asynchronous APIs
 - **Base64 Encoding**: Support for file, byte array, and string Base64 encoding
 - **Common Utilities**: Random hex generation, Chinese zodiac lookup, file extension extraction, and random string generation
 - **.NET Standard 2.1 Compatibility**: Supports .NET Core, .NET Framework, and other compatible platforms
@@ -481,7 +481,7 @@ WodToolKit
 ├── Script/        # Script execution
 │   ├── JintRunner        # Jint JavaScript executor (pure .NET)
 │   └── NodeJsRunner      # Node.js script executor
-├── UmiOCR/        # OCR recognition
+├── UmiOCR/        # OCR recognition (optional integration)
 │   ├── OCR               # Image OCR (/api/ocr)
 │   └── Doc               # Document OCR (/api/doc)
 └── Common/        # Common utilities

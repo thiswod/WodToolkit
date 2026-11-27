@@ -1,21 +1,25 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-using WodToolKit.Http;
+using System;
 
-namespace WodToolKit.src.UmiOCR
+namespace WodToolKit.Ocr.UmiOcr
 {
-    public class @base
+    /// <summary>
+    /// Umi-OCR 客户端基类。
+    /// Umi-OCR 是一个独立的 OCR 服务程序，本模块为可选集成，使用前需先启动该服务（默认 http://127.0.0.1:1224）。
+    /// </summary>
+    public class UmiOcrBase
     {
-        public string UmiUrl = "";
-        public HttpRequestClass http = new HttpRequestClass();
         /// <summary>
-        /// 初始化 Umi
-        /// <param name="Url">Umi 地址，默认为 "http://127.0.0.1:1224"</param>
+        /// Umi-OCR 服务地址
         /// </summary>
-        public @base(string? Url = "http://127.0.0.1:1224")
+        public string UmiUrl { get; set; }
+
+        /// <summary>
+        /// 初始化 Umi-OCR 客户端
+        /// </summary>
+        /// <param name="url">Umi-OCR 服务地址，默认 "http://127.0.0.1:1224"</param>
+        public UmiOcrBase(string? url = "http://127.0.0.1:1224")
         {
-            UmiUrl = Url ?? UmiUrl;
+            UmiUrl = url ?? "http://127.0.0.1:1224";
         }
     }
 }
