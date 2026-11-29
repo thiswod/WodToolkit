@@ -41,7 +41,7 @@ dotnet add package WodToolKit
 ### Memory Cache Example
 
 ```csharp
-using WodToolKit.src.Cache;
+using WodToolKit.Cache;
 
 // Create temporary cache instance (cleans every 30 seconds, default TTL is 300 seconds)
 var cache = new TempCache<string, string>(TimeSpan.FromSeconds(30), 300);
@@ -249,17 +249,16 @@ var obj = EasyJson.ParseJsonObject<MyClass>(json);
 ```csharp
 using WodToolKit.Encode;
 
-// Create AES encryption instance
-var aes = new AesCrypt();
-
+// AesCrypt is a static class; call its static methods directly
 // Encrypt string
 string plainText = "Hello, World!";
-string key = "YourSecretKey123456";
-string encrypted = aes.Encrypt(plainText, key);
+// Key must be exactly 32 bytes (after UTF8 encoding)
+string key = "YourSecretKey1234567890123456789";
+string encrypted = AesCrypt.Encrypt(plainText, key);
 Console.WriteLine($"Encrypted: {encrypted}");
 
 // Decrypt string
-string decrypted = aes.Decrypt(encrypted, key);
+string decrypted = AesCrypt.Decrypt(encrypted, key);
 Console.WriteLine($"Decrypted: {decrypted}");
 ```
 

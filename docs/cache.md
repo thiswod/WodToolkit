@@ -10,7 +10,7 @@ WodToolKit 提供了基于内存的临时缓存实现，支持 TTL（生存时�
 ## 基本用法
 
 ```csharp
-using WodToolKit.src.Cache;
+using WodToolKit.Cache;
 
 // 创建缓存实例（每30秒清理一次，默认TTL为300秒）
 var cache = new TempCache<string, string>(TimeSpan.FromSeconds(30), 300);
@@ -68,7 +68,7 @@ foreach (var key in keys)
 ## 完整示例
 
 ```csharp
-using WodToolKit.src.Cache;
+using WodToolKit.Cache;
 using System;
 
 var cache = new TempCache<string, string>(

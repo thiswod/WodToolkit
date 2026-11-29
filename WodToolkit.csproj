@@ -6,7 +6,7 @@
     <PackAsTool>False</PackAsTool>
     <!-- NuGet包元数据 -->
     <PackageId>WodToolKit</PackageId>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <Title>WodToolKit - 轻量级.NET工具库</Title>
     <Authors>Wod</Authors>
     <Company>Wod</Company>
@@ -37,6 +37,11 @@
     <PackageReference Include="Microsoft.CSharp" Version="4.7.0" />
     <PackageReference Include="System.Security.Cryptography.Algorithms" Version="4.3.1" />
     <PackageReference Include="Jint" Version="4.4.2" />
+  </ItemGroup>
+
+  <!-- 测试工程不参与库编译 -->
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
   </ItemGroup>
 
   <!-- 将README.md和图标包含在NuGet包中 -->

@@ -273,6 +273,66 @@ namespace WodToolKit.Http
         }
 
         /// <summary>
+        /// 应用一条 Set-Cookie 格式的字符串（取第一个分号前的名称=值）
+        /// </summary>
+        /// <param name="setCookieHeader">Set-Cookie 头值，例如 name=value; Path=/; Expires=...; HttpOnly</param>
+        /// <returns>当前 CookieManager 实例（用于链式调用）</returns>
+        public CookieManager SetCookieFromSetCookie(string setCookieHeader)
+        {
+            if (string.IsNullOrWhiteSpace(setCookieHeader))
+                return this;
+
+            var firstSemicolon = setCookieHeader.IndexOf(';');
+            var pair = firstSemicolon >= 0 ? setCookieHeader.Substring(0, firstSemicolon) : setCookieHeader;
+            var separatorIndex = pair.IndexOf('=');
+            if (separatorIndex <= 0)
+                return this;
+
+            var name = pair.Substring(0, separatorIndex).Trim();
+            var value = pair.Substring(separatorIndex + 1).Trim();
+            if (string.IsNullOrEmpty(name))
+                return this;
+
+            var isDeletion = value == "deleted" || IsSetCookieDeletion(setCookieHeader);
+            lock (_cookieLock)
+            {
+                if (isDeletion)
+                    _cookies.Remove(name);
+                else
+                    _cookies[name] = value;
+            }
+            return this;
+        }
+
+        /// <summary>
+        /// 判断 Set-Cookie 是否表示删除（Max-Age&lt;=0 或 Expires 已过期）
+        /// </summary>
+        private static bool IsSetCookieDeletion(string setCookie)
+        {
+            var parts = setCookie.Split(';');
+            for (int i = 1; i < parts.Length; i++)
+            {
+                var part = parts[i].Trim();
+                if (part.StartsWith("Max-Age=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var raw = part.Substring("Max-Age=".Length).Trim();
+                    if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
+                        && seconds <= 0)
+                        return true;
+                }
+                else if (part.StartsWith("Expires=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var raw = part.Substring("Expires=".Length).Trim();
+                    if (DateTime.TryParse(raw, CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires)
+                        && expires <= DateTime.UtcNow)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
         /// 清空所有 Cookie
         /// </summary>
         /// <returns>当前 CookieManager 实例（用于链式调用）</returns>
@@ -328,6 +388,16 @@ namespace WodToolKit.Http
         /// 响应头 Cookie 字符串
         /// </summary>
         public string Cookie { get; set; }
+        /// <summary>
+        /// 全部响应头（逐条保留，允许重复键；包含响应头与内容头）
+        /// </summary>
+        public IReadOnlyList<KeyValuePair<string, string>> RawResponseHeaders { get; internal set; }
+            = Array.Empty<KeyValuePair<string, string>>();
+        /// <summary>
+        /// 每条原始 Set-Cookie 头值（逐条，未合并）
+        /// </summary>
+        public IReadOnlyList<string> RawSetCookieHeaders { get; internal set; }
+            = Array.Empty<string>();
     }
     #endregion
     #region HTTP 请求参数
@@ -1310,6 +1380,19 @@ namespace WodToolKit.Http
                 responseHeadersArray[header.Key] = value;
             }
 
+            // 逐条保留全部响应头（含内容头，允许重复键），不影响上面的旧属性输出
+            var rawResponseHeaders = new List<KeyValuePair<string, string>>();
+            foreach (var header in response.Headers)
+            {
+                foreach (var value in header.Value)
+                    rawResponseHeaders.Add(new KeyValuePair<string, string>(header.Key, value));
+            }
+            foreach (var header in response.Content.Headers)
+            {
+                foreach (var value in header.Value)
+                    rawResponseHeaders.Add(new KeyValuePair<string, string>(header.Key, value));
+            }
+
             // 处理 Set-Cookie
             var cookieHeaders = new StringBuilder();
             var setCookieValues = new List<string>();
@@ -1346,6 +1429,8 @@ namespace WodToolKit.Http
                 RequestHeadersArray = _requestParams.HeadersArray,
                 ResponseHeaders = responseHeaders.ToString() + cookieHeaders,
                 ResponseHeadersArray = responseHeadersArray,
+                RawResponseHeaders = rawResponseHeaders,
+                RawSetCookieHeaders = setCookieValues,
                 Body = body,
                 CookieManager = _requestParams.CookieManager,
                 Cookie = _requestParams.CookieManager.GetCookieString(),

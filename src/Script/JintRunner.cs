@@ -55,42 +55,8 @@ namespace WodToolKit.Script
                 options.CatchClrExceptions();
             });
 
-            // 实现 console.log
-            _engine.SetValue("console", new
-            {
-                log = new Action<object[]>(args =>
-                {
-                    if (args != null && args.Length > 0)
-                    {
-                        var output = string.Join(" ", Array.ConvertAll(args, a => a?.ToString() ?? "null"));
-                        _consoleOutput.AppendLine(output);
-                    }
-                }),
-                error = new Action<object[]>(args =>
-                {
-                    if (args != null && args.Length > 0)
-                    {
-                        var error = string.Join(" ", Array.ConvertAll(args, a => a?.ToString() ?? "null"));
-                        _consoleError.AppendLine(error);
-                    }
-                }),
-                warn = new Action<object[]>(args =>
-                {
-                    if (args != null && args.Length > 0)
-                    {
-                        var output = string.Join(" ", Array.ConvertAll(args, a => a?.ToString() ?? "null"));
-                        _consoleOutput.AppendLine($"[WARN] {output}");
-                    }
-                }),
-                info = new Action<object[]>(args =>
-                {
-                    if (args != null && args.Length > 0)
-                    {
-                        var output = string.Join(" ", Array.ConvertAll(args, a => a?.ToString() ?? "null"));
-                        _consoleOutput.AppendLine($"[INFO] {output}");
-                    }
-                })
-            });
+            // 实现 console（params 数组接收任意数量参数）
+            _engine.SetValue("console", new ConsoleAdapter(_consoleOutput, _consoleError));
 
             // 实现基本的 require 功能（简化版，仅用于模块导出）
             _engine.SetValue("require", new Func<string, object>(moduleName =>
@@ -105,6 +71,36 @@ namespace WodToolKit.Script
                 var module = { exports: {} };
                 var exports = module.exports;
             ");
+        }
+
+        /// <summary>
+        /// console 桥接：以 params 数组接收任意数量参数
+        /// </summary>
+        private sealed class ConsoleAdapter
+        {
+            private readonly StringBuilder _output;
+            private readonly StringBuilder _error;
+
+            public ConsoleAdapter(StringBuilder output, StringBuilder error)
+            {
+                _output = output;
+                _error = error;
+            }
+
+            public void log(params object[] args) => _output.AppendLine(Join(args));
+
+            public void error(params object[] args) => _error.AppendLine(Join(args));
+
+            public void warn(params object[] args) => _output.AppendLine("[WARN] " + Join(args));
+
+            public void info(params object[] args) => _output.AppendLine("[INFO] " + Join(args));
+
+            private static string Join(object[] args)
+            {
+                if (args == null || args.Length == 0)
+                    return string.Empty;
+                return string.Join(" ", Array.ConvertAll(args, a => a?.ToString() ?? "null"));
+            }
         }
 
         /// <summary>

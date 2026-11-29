@@ -6,11 +6,12 @@
 
 ## 功能特性
 
-- **HTTP请求处理**：简化HTTP客户端操作，支持各种HTTP方法和请求配置，支持HTTP/HTTPS和SOCKS4/SOCKS5代理，支持同步与真异步请求（可传入 CancellationToken）
-- **Cookie管理**：完整的Cookie管理功能，支持添加、获取、删除和批量操作，支持导入/导出WebView2 Cookie，线程安全，可在并发请求中共享
+- **HTTP请求处理**：简化HTTP客户端操作，支持各种HTTP方法和请求配置，支持HTTP/HTTPS和SOCKS4/SOCKS5代理，支持同步与真异步请求（可传入 CancellationToken），响应头逐条保真（`RawResponseHeaders` / `RawSetCookieHeaders`）
+- **WebSocket客户端**：手写 RFC6455 实现，支持 SOCKS4/SOCKS5 代理、自定义握手头（Cookie/User-Agent/Origin/Authorization）、分片收发、自动回 Pong、Close 事件
+- **Cookie管理**：完整的Cookie管理功能，支持添加、获取、删除和批量操作，支持直接应用 Set-Cookie 字符串，支持导入/导出WebView2 Cookie，线程安全，可在并发请求中共享
 - **JSON解析**：灵活的JSON序列化和反序列化，支持动态类型和自定义类型，支持JSON验证、数组解析、DateTime转换
 - **URL工具**：URL参数处理、排序和转换工具
-- **AES加密**：安全的AES加密和解密功能，支持多种加密模式和填充方式
+- **AES加密**：安全的AES加密和解密功能，支持多种加密模式和填充方式，并提供 AES-GCM 认证加密（`EncryptGcm` / `DecryptGcm`）
 - **内存缓存**：基于内存的临时缓存实现，支持TTL设置和自动清理
 - **线程池管理**：简单高效的线程池实现，支持任务队列和任务等待
 - **JavaScript执行**：支持两种执行方式，JintRunner（纯.NET实现，无需Node.js）和NodeJsRunner（需要Node.js），支持代码字符串和文件执行、方法调用、变量管理、函数调用、控制台输出捕获等丰富功能
@@ -42,7 +43,7 @@ dotnet add package WodToolKit
 ### 内存缓存示例
 
 ```csharp
-using WodToolKit.src.Cache;
+using WodToolKit.Cache;
 
 // 创建临时缓存实例（每30秒清理一次，默认TTL为300秒）
 var cache = new TempCache<string, string>(TimeSpan.FromSeconds(30), 300);
@@ -112,6 +113,16 @@ if (responseData.StatusCode == 200)
     Console.WriteLine(responseData.Body); // 响应内容
     Console.WriteLine(responseData.StatusCode); // 状态码
     Console.WriteLine(responseData.ResponseHeaders); // 响应头
+
+    // 逐条保真的响应头（旧属性 ResponseHeaders / ResponseHeadersArray 输出保持不变）
+    foreach (var header in responseData.RawResponseHeaders)
+    {
+        Console.WriteLine($"{header.Key}: {header.Value}");
+    }
+    foreach (string setCookie in responseData.RawSetCookieHeaders)
+    {
+        Console.WriteLine($"Set-Cookie: {setCookie}");
+    }
 }
 
 // 2. 发送带查询参数的GET请求
@@ -199,6 +210,55 @@ request.RemoveProxy(); // 取消代理，后续请求将直连
 request.Open("https://api.example.com/data", HttpMethod.Get).Send();
 ```
 
+### WebSocket 客户端示例
+
+```csharp
+using WodToolKit.Http;       // ProxyType
+using WodToolKit.WebSocket;
+
+var ws = new WebSocketClient();
+var options = new WebSocketClientOptions
+{
+    HandshakeTimeout = TimeSpan.FromSeconds(15),
+    // 可选：走 SOCKS5 代理（也支持 ProxyType.Socks4；HTTP 代理不支持）
+    ProxyType = ProxyType.Socks5,
+    ProxyHost = "127.0.0.1",
+    ProxyPort = 1080,
+    // 可选：代理认证
+    // ProxyUsername = "user",
+    // ProxyPassword = "pass",
+};
+
+// 握手自定义头：Cookie、User-Agent、Origin、授权头等
+options.Headers["Cookie"] = "session=abc123";
+options.Headers["User-Agent"] = "Mozilla/5.0 WodToolKit";
+options.Headers["Origin"] = "https://example.com";
+options.Headers["Authorization"] = "Bearer token";
+
+// 收到 Close 帧时触发（不会自动关闭底层连接）
+ws.Closed += (sender, e) => Console.WriteLine($"收到关闭帧: {e.StatusCode} {e.Reason}");
+
+await ws.ConnectAsync("wss://example.com/ws", options);
+
+// 发送文本/二进制
+await ws.SendTextAsync("hello");
+await ws.SendBinaryAsync(new byte[] { 1, 2, 3 });
+
+// 方式一：逐帧读取（Ping 自动回 Pong）
+var frame = await ws.ReceiveFrameAsync();
+Console.WriteLine($"opcode={frame.OpCode}, fin={frame.Fin}, payload={frame.PayloadLength}");
+
+// 方式二：读取完整消息（自动重组分片；收到 Close 时返回 null）
+var message = await ws.ReceiveMessageAsync();
+Console.WriteLine(message?.Text);
+
+// 主动关闭
+await ws.CloseAsync();
+ws.Dispose();
+```
+
+> 设计说明：传输层心跳与自动重连由调用方的应用层协议负责，本模块刻意不内置。
+
 ### Cookie管理示例
 
 ```csharp
@@ -217,6 +277,9 @@ Console.WriteLine(cookieString);
 
 // 获取单个Cookie
 string sessionId = cookieManager.GetCookieValue("sessionId");
+
+// 应用服务端返回的一条 Set-Cookie（deleted / 过期 / Max-Age<=0 会被移除）
+cookieManager.SetCookieFromSetCookie("session=abc123; Path=/; HttpOnly; Max-Age=3600");
 ```
 
 ### JSON解析示例
@@ -250,18 +313,22 @@ var obj = EasyJson.ParseJsonObject<MyClass>(json);
 ```csharp
 using WodToolKit.Encode;
 
-// 创建AES加密实例
-var aes = new AesCrypt();
-
+// AesCrypt 为静态类，直接调用静态方法
 // 加密字符串
 string plainText = "Hello, World!";
-string key = "YourSecretKey123456";
-string encrypted = aes.Encrypt(plainText, key);
+// 密钥必须是 32 字节（UTF8 编码后）
+string key = "YourSecretKey1234567890123456789";
+string encrypted = AesCrypt.Encrypt(plainText, key);
 Console.WriteLine($"加密后: {encrypted}");
 
 // 解密字符串
-string decrypted = aes.Decrypt(encrypted, key);
+string decrypted = AesCrypt.Decrypt(encrypted, key);
 Console.WriteLine($"解密后: {decrypted}");
+
+// AES-GCM 认证加密（密钥必须显式传入且为 32 字节；输出 nonce(12)+密文+tag(16) 的 Base64）
+string key32 = "0123456789abcdef0123456789abcdef";
+string secure = AesCrypt.EncryptGcm("敏感数据", key32);
+string plain = AesCrypt.DecryptGcm(secure, key32); // 数据被篡改会抛 CryptographicException
 ```
 
 ### JavaScript执行与方法调用示例
@@ -648,6 +715,8 @@ WodToolKit
 ├── Http/          # HTTP请求与Cookie管理
 │   ├── HttpRequestClass  # HTTP客户端实现
 │   └── CookieManager     # Cookie管理
+├── WebSocket/     # WebSocket客户端
+│   └── WebSocketClient   # 手写 RFC6455 客户端（支持代理/自定义头/分片）
 ├── Json/          # JSON处理
 │   └── EasyJson          # 简化的JSON序列化与反序列化
 ├── Cache/         # 缓存功能
@@ -675,6 +744,7 @@ WodToolKit
 │   ├── Common/         # 通用工具功能（身份证验证等）
 │   ├── Encode/         # 加密相关功能
 │   ├── Http/           # HTTP相关功能
+│   ├── WebSocket/      # WebSocket客户端功能
 │   ├── Json/           # JSON处理功能
 │   ├── Script/         # JavaScript执行和方法调用功能
 │   ├── Thread/         # 线程管理功能
